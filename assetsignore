@@ -1,0 +1,7 @@
+_worker.js
+_routes.json
+wrangler.jsonc
+.assetsignore
+.git
+.wrangler
+node_modules

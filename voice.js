@@ -20,11 +20,12 @@
     const j = await r.json().catch(() => null);
     if (!r.ok || !j) throw new Error(j?.error?.message || j?.message || "/api/voices answered " + r.status);
     const all = (Array.isArray(j) ? j : [j.voices, j.data, j.items, j.data?.voices, j.results].find(Array.isArray) || [])
-      .map((v) => ({ id: v.id || v._id || v.voice_id, name: String(v.name || v.title || "") })).filter((v) => v.id);
+      .map((v) => ({ anime: /anime|animat|character|gaming/i.test(JSON.stringify(v)), id: v.id || v._id || v.voice_id, name: String(v.name || v.title || "") })).filter((v) => v.id);
     if (!all.length) throw new Error("VocalLab sent no voices (got: " + Object.keys(j).join(", ") + ")");
     const named = ["yuki", "hana", "mia", "ren", "kenji", "avery"].map((n) => all.find((v) => v.name.toLowerCase().split(" ")[0] === n)).filter(Boolean);
-    const found = named.length ? named : all.slice(0, 6);
-    pick.prepend(...found.map((v) => new Option(v.name + " (anime)", "vl:" + v.id)));
+    const tagged = all.filter((v) => v.anime);
+    const found = (named.length ? named : tagged.length ? tagged : all).slice(0, 6);
+    pick.prepend(...found.map((v) => new Option(v.name + (named.length || tagged.length ? " (anime)" : ""), "vl:" + v.id)));
     pick.value = "vl:" + found[0].id;
     problem = "";
   }).catch((e) => { problem = "Anime voices off: " + e.message; });
@@ -32,10 +33,14 @@
     for (const part of text.match(/[\s\S]{1,500}(\s|$)|[\s\S]{1,500}/g) || []) {
       if (id !== run) return;
       const res = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: part, voice: pick.value.slice(3) }) });
-      const j = await res.json().catch(() => null);
-      if (!j?.audio_base64) throw new Error(j?.error?.message || "VocalLab error " + res.status);
+      if (!res.ok || !/^audio/.test(res.headers.get("content-type") || "")) {
+        const j = await res.json().catch(() => null);
+        throw new Error(j?.error?.message || "VocalLab error " + res.status);
+      }
+      const blob = await res.blob();
       if (id !== run) return;
-      player.src = "data:audio/mpeg;base64," + j.audio_base64;
+      URL.revokeObjectURL(player.src);
+      player.src = URL.createObjectURL(blob);
       await new Promise((done, fail) => {
         player.onended = player.onpause = done;
         player.play().catch(fail);

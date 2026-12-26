@@ -503,6 +503,32 @@ async function vocalLab(request, env, path) {
     if (!text || !voice || text.length > 600) return json({ error: { message: "Bad request" } }, 400);
     Object.assign(init, { method: "POST", body: JSON.stringify({ text, voice, model: "v-flash", format: "MP3" }) });
   }
-  const res = await fetch("https://api.vocallab.ai/api/v1" + path.slice(4), init);
+  const API = "https://api.vocallab.ai/api/v1";
+  const res = await fetch(API + path.slice(4), init);
+  if (path === "/api/tts" && res.ok) return sendAudio(await res.json(), API, env.VOCALLAB_KEY, json);
   return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });
+}
+
+// Turns VocalLab's answer into a real audio file, fetching it by id if it isn't inline yet.
+function audioType(b) {
+  const head = String.fromCharCode(...b.slice(0, 4));
+  if (head.startsWith("ID3") || (b[0] === 255 && (b[1] & 224) === 224)) return "audio/mpeg";
+  return head === "RIFF" ? "audio/wav" : head === "OggS" ? "audio/ogg" : "";
+}
+async function sendAudio(j, API, key, json) {
+  const audio = (b) => new Response(b, { headers: { "content-type": audioType(b) } });
+  try {
+    const raw = atob(String(j.audio_base64 || "").replace(/^data:[^,]*,/, "").replace(/\s/g, ""));
+    const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+    if (audioType(bytes)) return audio(bytes);
+  } catch {}
+  let last = "no id";
+  for (let i = 0; j.id && i < 15; i++) {
+    const r = await fetch(API + "/tts/" + j.id + "/audio", { headers: { authorization: "Bearer " + key } });
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    if (r.ok && audioType(bytes)) return audio(bytes);
+    last = r.status + " " + new TextDecoder().decode(bytes.slice(0, 100));
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  return json({ error: { message: "No audio from VocalLab (" + (j.status || "") + ", " + last + ")" } }, 502);
 }

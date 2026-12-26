@@ -64,7 +64,8 @@ function forbiddenResponse(message = "Forbidden") {
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
-  if (!pathname.startsWith("/api")) {
+  // /api/health is left open so it can be opened directly in the browser
+  if (!pathname.startsWith("/api") || pathname === "/api/health") {
     return NextResponse.next();
   }
 

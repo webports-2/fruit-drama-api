@@ -29,6 +29,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
           queries: {
             // staleTime: 60 * 1000, // sebelumnya cuma ini sendiri
             staleTime: 5 * 60 * 1000, // Increased to 5 mins
+            retry: 1, // fail fast instead of showing skeletons through 3 retries
             refetchOnWindowFocus: false, // Disable auto refresh on focus
             refetchOnMount: false, // Disable auto refresh on mount
             refetchOnReconnect: false, // Disable auto refresh on network reconnect

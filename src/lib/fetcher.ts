@@ -44,15 +44,29 @@ export async function fetchJson<T>(url: string, options?: RequestInit): Promise<
   headers.set("X-SD-Sig", sig);
   headers.set("X-Requested-With", "XMLHttpRequest");
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  // Never wait forever: give up after 15s so the page shows an error + retry button
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  options?.signal?.addEventListener("abort", () => controller.abort());
+
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(url, { ...options, headers, signal: controller.signal });
+    text = await response.text();
+  } catch (error) {
+    if (controller.signal.aborted && !options?.signal?.aborted) {
+      throw new ApiError("The drama API took too long to answer", 504);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!response.ok) {
     let errorData: any;
     try {
-      const rawErr = await response.json();
+      const rawErr = JSON.parse(text);
       errorData = unwrapPayload<any>(rawErr);
     } catch {
       errorData = { message: response.statusText };
@@ -65,6 +79,6 @@ export async function fetchJson<T>(url: string, options?: RequestInit): Promise<
     );
   }
 
-  const json = await response.json();
+  const json = JSON.parse(text);
   return unwrapPayload<T>(json);
 }

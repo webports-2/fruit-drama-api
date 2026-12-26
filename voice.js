@@ -13,34 +13,28 @@
 
   let run = 0, worker, current;
   let audioCtx, playing; // Web Audio plays the bytes directly, with no audio URL involved
-  // add the VocalLab anime voices, or remember why that failed
-  let problem = "Anime voices are still loading";
-  fetch("/api/voices").then(async (r) => {
-    const j = await r.json().catch(() => null);
-    if (!r.ok || !j) throw new Error(j?.error?.message || j?.message || "/api/voices answered " + r.status);
-    const all = (Array.isArray(j) ? j : [j.voices, j.data, j.items, j.data?.voices, j.results].find(Array.isArray) || [])
-      .map((v) => ({ anime: /anime|animat|character|gaming/i.test(JSON.stringify(v)), id: v.id || v._id || v.voice_id, name: String(v.name || v.title || "") })).filter((v) => v.id);
-    if (!all.length) throw new Error("VocalLab sent no voices (got: " + Object.keys(j).join(", ") + ")");
-    const named = ["yuki", "hana", "mia", "ren", "kenji", "avery"].map((n) => all.find((v) => v.name.toLowerCase().split(" ")[0] === n)).filter(Boolean);
-    const tagged = all.filter((v) => v.anime);
-    const found = (named.length ? named : tagged.length ? tagged : all).slice(0, 6);
-    pick.prepend(...found.map((v) => new Option(v.name.split(/ voice| for /i)[0].slice(0, 30) + (named.length || tagged.length ? " (anime)" : ""), "vl:" + v.id)));
-    pick.value = "vl:" + found[0].id;
-    problem = "";
-  }).catch((e) => { problem = "Anime voices off: " + e.message; });
-  async function animeSay(text, id) {
-    for (const part of text.match(/[\s\S]{1,500}(\s|$)|[\s\S]{1,500}/g) || []) {
+  // Kokoro: free open-source voices (Apache 2.0) that run in the visitor's own browser
+  const FREE = { af_bella: "Bella", af_heart: "Heart", am_puck: "Puck", am_fenrir: "Fenrir", bf_emma: "Emma" };
+  pick.prepend(...Object.entries(FREE).map(([v, name]) => new Option(name + " (free AI)", "kk:" + v)));
+  pick.value = "kk:af_bella";
+  let kokoro;
+  const loadKokoro = () => (kokoro ||= import("https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm")
+    .then(({ KokoroTTS }) => KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", {
+      dtype: "q8", device: "wasm",
+      progress_callback: (p) => { if (p.status === "progress" && /onnx$/.test(p.file)) status("Downloading the voice (first time only): " + Math.round(p.progress) + "%"); },
+    }))
+    .catch((e) => { kokoro = null; throw e; }));
+  async function kokoroSay(text, id) {
+    const tts = await loadKokoro();
+    for (const part of text.match(/[^.!?]{1,250}[.!?]*(\s|$)|[^.!?]{1,250}[.!?]*/g) || []) {
       if (id !== run) return;
-      const res = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: part, voice: pick.value.slice(3) }) });
-      if (!res.ok || !/^audio/.test(res.headers.get("content-type") || "")) {
-        const j = await res.json().catch(() => null);
-        throw new Error(j?.error?.message || "VocalLab error " + res.status);
-      }
-      const bytes = await res.arrayBuffer();
-      const start = String.fromCharCode(...new Uint8Array(bytes.slice(0, 4))).replace(/[^ -~]/g, ".");
-      const info = bytes.byteLength + " bytes, " + res.headers.get("content-type") + ", starts " + start;
-      const sound = await audioCtx.decodeAudioData(bytes).catch(() => { throw new Error("v5 can't decode: " + info); });
+      status("Making the voice: " + part.slice(0, 70));
+      await wait(50); // let the message show before the heavy work starts
+      const out = await tts.generate(part, { voice: pick.value.slice(3) });
       if (id !== run) return;
+      const sound = audioCtx.createBuffer(1, out.audio.length, out.sampling_rate);
+      sound.getChannelData(0).set(out.audio);
+      status("Reading: " + part.slice(0, 80));
       await audioCtx.resume();
       await new Promise((done) => {
         playing = Object.assign(audioCtx.createBufferSource(), { buffer: sound, onended: done });
@@ -82,9 +76,9 @@
     }).filter(Boolean).join(" ").replace(/- /g, "").toLowerCase();
   }
   async function say(text, id) {
-    if (pick.value.startsWith("vl:")) {
-      try { return await animeSay(text, id); }
-      catch (e) { status("Anime voice failed (v5: " + e.message + "), using your device voice"); }
+    if (pick.value.startsWith("kk:")) {
+      try { return await kokoroSay(text, id); }
+      catch (e) { status("Free AI voice failed (" + e.message + "), using your device voice"); }
     }
     const [, pitch, rate] = STYLES[pick.value] || STYLES.hero;
     const voice = synth.getVoices().find((v) => v.lang.startsWith("en") && v.localService) || synth.getVoices().find((v) => v.lang.startsWith("en"));
@@ -118,10 +112,10 @@
       while (img && id === run) {
         img.loading = "eager";
         img.scrollIntoView({ block: "start", behavior: "smooth" });
-        status(problem || "Looking for words…");
+        status("Looking for words…");
         const text = await textOf(img);
         if (id !== run) return;
-        status(problem || (text ? "Reading: " + text.slice(0, 80) : "No words found on this page"));
+        status(text ? "Reading: " + text.slice(0, 80) : "No words found on this page");
         empty = text ? 0 : empty + 1;
         if (empty >= 3) {
           await say("I can't find words on these pages, so I stopped.", id);

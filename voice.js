@@ -1,0 +1,134 @@
+// Read-aloud for the manga reader: finds the text on each page (OCR), then speaks it.
+(() => {
+  const synth = window.speechSynthesis;
+  const bar = document.querySelector("#rClose")?.closest(".rbar")?.lastElementChild;
+  if (!synth || !bar) return;
+
+  const STYLES = { hero: ["Hero", 1.15, 1.08], girl: ["Cheerful", 1.6, 1.05], calm: ["Calm", 1, .92], villain: ["Villain", .6, .9] };
+  const pick = Object.assign(document.createElement("select"), { id: "vVoice" });
+  pick.setAttribute("aria-label", "Voice style");
+  pick.append(...Object.entries(STYLES).map(([v, s]) => new Option(s[0], v)));
+  const btn = Object.assign(document.createElement("button"), { id: "vPlay", className: "mb", type: "button", textContent: "Read to me" });
+  bar.append(pick, btn);
+
+  let run = 0, worker, current;
+  const player = new Audio();
+  const SILENT = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+  // add the VocalLab anime voices when the site has a key
+  fetch("/api/voices").then((r) => (r.ok ? r.json() : null)).then((j) => {
+    const all = Array.isArray(j) ? j : j?.voices || j?.data || [];
+    const found = ["Yuki", "Hana", "Mia", "Ren", "Kenji", "Avery"].map((n) => all.find((v) => v.name === n)).filter(Boolean);
+    if (!found.length) return;
+    pick.prepend(...found.map((v) => new Option(v.name + " (anime)", "vl:" + v.id)));
+    pick.value = "vl:" + found[0].id;
+  }).catch(() => {});
+  async function animeSay(text, id) {
+    for (const part of text.match(/[\s\S]{1,500}(\s|$)|[\s\S]{1,500}/g) || []) {
+      if (id !== run) return;
+      const res = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: part, voice: pick.value.slice(3) }) });
+      const j = await res.json().catch(() => null);
+      if (!j?.audio_base64) throw new Error(j?.error?.message || "VocalLab error " + res.status);
+      if (id !== run) return;
+      player.src = "data:audio/mpeg;base64," + j.audio_base64;
+      await new Promise((done, fail) => {
+        player.onended = player.onpause = done;
+        player.play().catch(fail);
+      });
+    }
+  }
+  const note = document.body.appendChild(document.createElement("div"));
+  note.style.cssText = "position:fixed;left:50%;bottom:70px;transform:translateX(-50%);z-index:9999;max-width:90vw;background:#000d;color:#fff;border-radius:10px;padding:8px 14px;font:14px system-ui;pointer-events:none";
+  note.hidden = true;
+  const status = (t) => { note.textContent = t; note.hidden = !t; };
+  const label = (t) => { btn.textContent = t; };
+  const stop = () => { run++; synth.cancel(); player.pause(); label("Read to me"); status(""); };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function ocr() {
+    if (!window.Tesseract) await new Promise((ok, no) => document.head.append(Object.assign(document.createElement("script"), {
+      src: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js", onload: ok, onerror: no })));
+    return worker ||= await Tesseract.createWorker("eng");
+  }
+  async function textOf(img) {
+    let res = await fetch(img.src).catch(() => null);
+    if (!res?.ok) res = await fetch("/api/image?u=" + encodeURIComponent(img.src));
+    if (!res.ok) throw new Error("image");
+    const bmp = await createImageBitmap(await res.blob());
+    const k = Math.min(2.5, Math.max(1, 1800 / bmp.width), 8000 / bmp.height);
+    const c = Object.assign(document.createElement("canvas"), { width: bmp.width * k, height: bmp.height * k });
+    const g = c.getContext("2d");
+    g.filter = "grayscale(1) contrast(1.4)";
+    g.drawImage(bmp, 0, 0, c.width, c.height);
+    const { data } = await (await ocr()).recognize(c);
+    return data.words.filter((w) => w.confidence > 40 && /[aeiouy]|^i$/i.test(w.text))
+      .map((w) => w.text.replace(/[^a-z0-9.,!?'\- ]/gi, "")).join(" ").replace(/- /g, "").toLowerCase().trim();
+  }
+  async function say(text, id) {
+    if (pick.value.startsWith("vl:")) {
+      try { return await animeSay(text, id); }
+      catch (e) { status("Anime voice failed (" + e.message + "), using your device voice"); }
+    }
+    const [, pitch, rate] = STYLES[pick.value] || STYLES.hero;
+    const voice = synth.getVoices().find((v) => v.lang.startsWith("en") && v.localService) || synth.getVoices().find((v) => v.lang.startsWith("en"));
+    return (text.match(/[^.!?]+[.!?]*/g) || []).reduce((p, part) => p.then(() => new Promise((done) => {
+      if (id !== run) return done();
+      const u = new SpeechSynthesisUtterance(part);
+      Object.assign(u, { pitch, rate, lang: "en-US" });
+      if (voice) u.voice = voice;
+      current = u; // Chrome can drop an utterance nobody holds on to
+      const late = setTimeout(() => status("No sound started. Check volume, silent mode, or try another browser."), 4000);
+      u.onstart = () => clearTimeout(late);
+      u.onend = () => { clearTimeout(late); done(); };
+      u.onerror = (e) => { clearTimeout(late); status("Speech error: " + e.error); done(); };
+      synth.resume();
+      synth.speak(u);
+    })), Promise.resolve());
+  }
+
+  async function read() {
+    const id = ++run;
+    synth.cancel();
+    player.src = SILENT; player.play().catch(() => {}); // lets iPhone play audio later
+    current = new SpeechSynthesisUtterance("Okay, reading."); // spoken right on the tap, which unlocks sound
+    synth.speak(current);
+    let empty = 0;
+    label("Pause");
+    const imgs = () => [...document.querySelectorAll("#rPages img:not(.ic)")];
+    let img = imgs().find((i) => i.getBoundingClientRect().bottom > innerHeight / 2) || imgs()[0];
+    try {
+      while (img && id === run) {
+        img.loading = "eager";
+        img.scrollIntoView({ block: "start", behavior: "smooth" });
+        status("Looking for words…");
+        const text = await textOf(img);
+        if (id !== run) return;
+        status(text ? "Reading: " + text.slice(0, 80) : "No words found on this page");
+        empty = text ? 0 : empty + 1;
+        if (empty >= 3) {
+          await say("I can't find words on these pages, so I stopped.", id);
+          break;
+        }
+        await say(text || "No words on this page.", id);
+        if (id !== run) return;
+        const all = imgs(), next = all[all.indexOf(img) + 1];
+        if (next) { img = next; continue; }
+        const turn = document.querySelector("#rNp"), old = img.src;
+        if (!turn || turn.disabled || !turn.offsetParent) break;
+        turn.click();
+        await wait(1200);
+        img = imgs().find((i) => i.src !== old);
+      }
+    } catch (e) {
+      console.error(e);
+      if (id === run) { status("Couldn't read this page: " + e.message); await say("Sorry, I couldn't read this page.", id); await wait(4000); }
+    }
+    if (id === run) stop();
+  }
+
+  // "Pause" stops; pressing again starts from the page on screen
+  btn.onclick = () => (btn.textContent.trim() === "Pause" ? stop() : read());
+  pick.addEventListener("change", () => { if (btn.textContent.trim() === "Pause") { stop(); read(); } });
+  document.querySelector("#rClose").addEventListener("click", stop);
+  addEventListener("hashchange", () => { if (!location.hash.startsWith("#/read")) stop(); });
+  addEventListener("pagehide", stop);
+})();

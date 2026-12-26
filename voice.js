@@ -73,8 +73,13 @@
     g.filter = "grayscale(1) contrast(1.4)";
     g.drawImage(bmp, 0, 0, c.width, c.height);
     const { data } = await (await ocr()).recognize(c);
-    return data.words.filter((w) => w.confidence > 40 && /[aeiouy]|^i$/i.test(w.text))
-      .map((w) => w.text.replace(/[^a-z0-9.,!?'\- ]/gi, "")).join(" ").replace(/- /g, "").toLowerCase().trim();
+    return data.lines.map((line) => {
+      const words = line.words.filter((w) => w.confidence > 65)
+        .map((w) => w.text.replace(/[^a-z0-9.,!?'\-]/gi, ""))
+        .filter((w) => /^(a|i)\W*$/i.test(w) || (/[a-z]{2}/i.test(w) && /[aeiouy]/i.test(w)) || /^\d+\W*$/.test(w));
+      // drop lines that are mostly noise, and tiny scraps picked out of the artwork
+      return words.length >= 2 && words.length >= line.words.length * .6 ? words.join(" ") : "";
+    }).filter(Boolean).join(" ").replace(/- /g, "").toLowerCase();
   }
   async function say(text, id) {
     if (pick.value.startsWith("vl:")) {
@@ -103,7 +108,7 @@
     synth.cancel();
     audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
     audioCtx.resume(); // on the tap, so sound is allowed later
-    current = new SpeechSynthesisUtterance("Okay, reading."); // spoken right on the tap, which unlocks sound
+    current = Object.assign(new SpeechSynthesisUtterance(" "), { volume: 0 }); // silent, just unlocks sound
     synth.speak(current);
     let empty = 0;
     label("Pause");
@@ -122,7 +127,8 @@
           await say("I can't find words on these pages, so I stopped.", id);
           break;
         }
-        await say(text || "No words on this page.", id);
+        if (text) await say(text, id);
+        else await wait(1500);
         if (id !== run) return;
         const all = imgs(), next = all[all.indexOf(img) + 1];
         if (next) { img = next; continue; }

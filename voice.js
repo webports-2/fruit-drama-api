@@ -12,8 +12,7 @@
   bar.append(pick, btn);
 
   let run = 0, worker, current;
-  const player = new Audio();
-  const SILENT = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+  let audioCtx, playing; // Web Audio plays the bytes directly, with no audio URL involved
   // add the VocalLab anime voices, or remember why that failed
   let problem = "Anime voices are still loading";
   fetch("/api/voices").then(async (r) => {
@@ -25,7 +24,7 @@
     const named = ["yuki", "hana", "mia", "ren", "kenji", "avery"].map((n) => all.find((v) => v.name.toLowerCase().split(" ")[0] === n)).filter(Boolean);
     const tagged = all.filter((v) => v.anime);
     const found = (named.length ? named : tagged.length ? tagged : all).slice(0, 6);
-    pick.prepend(...found.map((v) => new Option(v.name + (named.length || tagged.length ? " (anime)" : ""), "vl:" + v.id)));
+    pick.prepend(...found.map((v) => new Option(v.name.split(/ voice| for /i)[0].slice(0, 30) + (named.length || tagged.length ? " (anime)" : ""), "vl:" + v.id)));
     pick.value = "vl:" + found[0].id;
     problem = "";
   }).catch((e) => { problem = "Anime voices off: " + e.message; });
@@ -37,13 +36,16 @@
         const j = await res.json().catch(() => null);
         throw new Error(j?.error?.message || "VocalLab error " + res.status);
       }
-      const blob = await res.blob();
+      const bytes = await res.arrayBuffer();
+      const start = String.fromCharCode(...new Uint8Array(bytes.slice(0, 4))).replace(/[^ -~]/g, ".");
+      const info = bytes.byteLength + " bytes, " + res.headers.get("content-type") + ", starts " + start;
+      const sound = await audioCtx.decodeAudioData(bytes).catch(() => { throw new Error("v5 can't decode: " + info); });
       if (id !== run) return;
-      URL.revokeObjectURL(player.src);
-      player.src = URL.createObjectURL(blob);
-      await new Promise((done, fail) => {
-        player.onended = player.onpause = done;
-        player.play().catch(fail);
+      await audioCtx.resume();
+      await new Promise((done) => {
+        playing = Object.assign(audioCtx.createBufferSource(), { buffer: sound, onended: done });
+        playing.connect(audioCtx.destination);
+        playing.start();
       });
     }
   }
@@ -52,7 +54,7 @@
   note.hidden = true;
   const status = (t) => { note.textContent = t; note.hidden = !t; };
   const label = (t) => { btn.textContent = t; };
-  const stop = () => { run++; synth.cancel(); player.pause(); label("Read to me"); status(""); };
+  const stop = () => { run++; synth.cancel(); playing?.stop(); playing = null; label("Read to me"); status(""); };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function ocr() {
@@ -77,7 +79,7 @@
   async function say(text, id) {
     if (pick.value.startsWith("vl:")) {
       try { return await animeSay(text, id); }
-      catch (e) { status("Anime voice failed (" + e.message + "), using your device voice"); }
+      catch (e) { status("Anime voice failed (v5: " + e.message + "), using your device voice"); }
     }
     const [, pitch, rate] = STYLES[pick.value] || STYLES.hero;
     const voice = synth.getVoices().find((v) => v.lang.startsWith("en") && v.localService) || synth.getVoices().find((v) => v.lang.startsWith("en"));
@@ -99,7 +101,8 @@
   async function read() {
     const id = ++run;
     synth.cancel();
-    player.src = SILENT; player.play().catch(() => {}); // lets iPhone play audio later
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume(); // on the tap, so sound is allowed later
     current = new SpeechSynthesisUtterance("Okay, reading."); // spoken right on the tap, which unlocks sound
     synth.speak(current);
     let empty = 0;

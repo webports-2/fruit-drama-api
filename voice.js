@@ -14,14 +14,20 @@
   let run = 0, worker, current;
   const player = new Audio();
   const SILENT = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
-  // add the VocalLab anime voices when the site has a key
-  fetch("/api/voices").then((r) => (r.ok ? r.json() : null)).then((j) => {
-    const all = Array.isArray(j) ? j : j?.voices || j?.data || [];
-    const found = ["Yuki", "Hana", "Mia", "Ren", "Kenji", "Avery"].map((n) => all.find((v) => v.name === n)).filter(Boolean);
-    if (!found.length) return;
+  // add the VocalLab anime voices, or remember why that failed
+  let problem = "Anime voices are still loading";
+  fetch("/api/voices").then(async (r) => {
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j) throw new Error(j?.error?.message || j?.message || "/api/voices answered " + r.status);
+    const all = (Array.isArray(j) ? j : [j.voices, j.data, j.items, j.data?.voices, j.results].find(Array.isArray) || [])
+      .map((v) => ({ id: v.id || v._id || v.voice_id, name: String(v.name || v.title || "") })).filter((v) => v.id);
+    if (!all.length) throw new Error("VocalLab sent no voices (got: " + Object.keys(j).join(", ") + ")");
+    const named = ["yuki", "hana", "mia", "ren", "kenji", "avery"].map((n) => all.find((v) => v.name.toLowerCase().split(" ")[0] === n)).filter(Boolean);
+    const found = named.length ? named : all.slice(0, 6);
     pick.prepend(...found.map((v) => new Option(v.name + " (anime)", "vl:" + v.id)));
     pick.value = "vl:" + found[0].id;
-  }).catch(() => {});
+    problem = "";
+  }).catch((e) => { problem = "Anime voices off: " + e.message; });
   async function animeSay(text, id) {
     for (const part of text.match(/[\s\S]{1,500}(\s|$)|[\s\S]{1,500}/g) || []) {
       if (id !== run) return;
@@ -99,10 +105,10 @@
       while (img && id === run) {
         img.loading = "eager";
         img.scrollIntoView({ block: "start", behavior: "smooth" });
-        status("Looking for words…");
+        status(problem || "Looking for words…");
         const text = await textOf(img);
         if (id !== run) return;
-        status(text ? "Reading: " + text.slice(0, 80) : "No words found on this page");
+        status(problem || (text ? "Reading: " + text.slice(0, 80) : "No words found on this page"));
         empty = text ? 0 : empty + 1;
         if (empty >= 3) {
           await say("I can't find words on these pages, so I stopped.", id);

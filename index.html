@@ -1543,5 +1543,151 @@ route();
   setInterval(scan, 700);
 })();
 </script>
+<!-- Fruit OS mouse cursor -->
+<script>
+// Applies the chosen mouse cursor to Fruit OS and every app frame it can reach.
+// Cross-origin frames are off limits to scripts, so they keep the normal cursor.
+(function () {
+    var KEY = 'fruit_cursor', STYLE = 'fruit-cursor-style';
+
+    // Apps on other domains can't read our storage, so they ask for the cursor by message
+    var remote, askers = [], sentId;
+
+    window.addEventListener('message', function (e) {
+        var m = e.data;
+        if (!m || !e.source) return;
+        if (m.type === 'FRUIT_CURSOR_GET' && window.FRUIT_CURSORS) {
+            if (askers.indexOf(e.source) < 0) askers.push(e.source);
+            send(e.source);
+        } else if (m.type === 'FRUIT_CURSOR' && window.parent !== window && e.source === window.parent) {
+            remote = m.cursor;
+            refresh();
+        }
+    });
+
+    function send(target) {
+        try { target.postMessage({ type: 'FRUIT_CURSOR', cursor: chosen() || null }, '*'); } catch (e) {}
+    }
+
+    function chosen() {
+        if (remote !== undefined) return remote;
+        var id = null;
+        try { id = localStorage.getItem(KEY); } catch (e) {}
+        return (window.FRUIT_CURSORS || []).find(function (c) { return c.id === id; });
+    }
+
+    // Class-based clickables declare cursor:pointer in their own CSS; collect selectors by cursor type
+    function cursorSelectors(doc, kind) {
+        var found = [];
+        Array.prototype.forEach.call(doc.styleSheets, function (sheet) {
+            if (sheet.ownerNode && sheet.ownerNode.id === STYLE) return;
+            try {
+                Array.prototype.forEach.call(sheet.cssRules, function (r) {
+                    if (r.style && r.style.cursor === kind) found.push(r.selectorText);
+                });
+            } catch (e) {}
+        });
+        return found;
+    }
+
+    // Hides the real pointer and tags elements with which custom one belongs there
+    function css(doc) {
+        var hand = ['a[href]', 'button:not(:disabled)', '[onclick]', 'label', 'select', 'summary', '[role="button"]',
+            'input[type="checkbox"]', 'input[type="radio"]', 'input[type="range"]', 'input[type="button"]', 'input[type="submit"]']
+            .concat(cursorSelectors(doc, 'pointer'));
+        var fist = cursorSelectors(doc, 'grab').concat(cursorSelectors(doc, 'grabbing'));
+        var out = 'html,html *{--fruit-cur:arrow}';
+        // One rule each, so a selector the browser rejects can't take the others down
+        [['hand', hand], ['fist', fist]].forEach(function (set) {
+            set[1].forEach(function (s) {
+                out += 'html :is(' + s + '),html :is(' + s + ') *{--fruit-cur:' + set[0] + '}';
+            });
+        });
+        out += 'html,html *,html *::before,html *::after,html input::-webkit-slider-thumb{cursor:none!important}';
+        return '@media (pointer:fine){' + out + '}';
+    }
+
+    // Draws the chosen cursor under the mouse, one image per document
+    function follow(doc, c) {
+        var state = doc.fruitGif;
+        if (!state) {
+            if (!c) return;
+            var img = doc.createElement('img');
+            img.alt = '';
+            img.className = 'fruit-cursor';
+            img.style.cssText = 'position:fixed;left:0;top:0;margin:0;padding:0;border:0;max-width:none;min-width:0;pointer-events:none;z-index:2147483647;display:none;image-rendering:pixelated';
+            state = doc.fruitGif = { img: img, cursor: null };
+            var hide = function () { img.style.display = 'none'; };
+            var move = function (e) {
+                var cur = state.cursor, el = e.target;
+                if (!cur || (e.pointerType && e.pointerType !== 'mouse') || !el || el.nodeType !== 1 || el.tagName === 'IFRAME') return hide();
+                var kind = doc.defaultView.getComputedStyle(el).getPropertyValue('--fruit-cur').trim();
+                var set = cur.gif || cur;
+                if (!set[kind]) kind = 'arrow';
+                var g = set[kind], spot = cur[kind], src = cur.gif ? g[0] : spot[0];
+                if (img.getAttribute('src') !== src) img.src = src;
+                // GIFs are scaled to cursor size; PNGs are already the right size
+                img.style.width = cur.gif ? g[1] + 'px' : 'auto';
+                img.style.height = cur.gif ? g[2] + 'px' : 'auto';
+                img.style.transform = 'translate(' + (e.clientX - spot[1]) + 'px,' + (e.clientY - spot[2]) + 'px)';
+                img.style.display = 'block';
+                var host = doc.fullscreenElement || doc.documentElement;
+                if (img.parentNode !== host) host.appendChild(img);
+            };
+            doc.addEventListener('pointermove', move, true);
+            doc.addEventListener('pointerdown', move, true);
+            doc.addEventListener('dragover', move, true);
+            // Leaving the window, or entering an app frame that draws its own
+            doc.addEventListener('mouseout', function (e) {
+                if (!e.relatedTarget || e.relatedTarget.tagName === 'IFRAME') hide();
+            }, true);
+        }
+        state.cursor = c || null;
+        if (!state.cursor) state.img.style.display = 'none';
+    }
+
+    function apply(doc, c) {
+        if (!doc || !doc.documentElement) return;
+        var el = doc.getElementById(STYLE);
+        follow(doc, c);
+        if (!c) {
+            if (el) el.remove();
+        } else {
+            var stamp = c.id + ':' + doc.styleSheets.length;
+            if (!el || el.getAttribute('data-stamp') !== stamp) {
+                if (!el) {
+                    el = doc.createElement('style');
+                    el.id = STYLE;
+                    (doc.head || doc.documentElement).appendChild(el);
+                }
+                el.textContent = css(doc);
+                el.setAttribute('data-stamp', c.id + ':' + doc.styleSheets.length);
+            }
+        }
+        Array.prototype.forEach.call(doc.querySelectorAll('iframe'), function (f) {
+            if (!f.fruitCursorHooked) {
+                f.fruitCursorHooked = true;
+                f.addEventListener('load', refresh);
+            }
+            try { apply(f.contentDocument, c); } catch (e) {}
+        });
+    }
+
+    function refresh() {
+        var c = chosen();
+        apply(document, c);
+        var id = c ? c.id : '';
+        if (id !== sentId) {
+            sentId = id;
+            askers.forEach(send);
+        }
+    }
+
+    window.addEventListener('storage', function (e) { if (e.key === KEY) refresh(); });
+    setInterval(refresh, 800); // catches new app windows and apps that rewrite their page
+    refresh();
+    if (window.parent !== window && !window.FRUIT_CURSORS) window.parent.postMessage({ type: 'FRUIT_CURSOR_GET' }, '*');
+})();
+</script>
 </body>
 </html>
